@@ -4,6 +4,8 @@ from telegram import Bot
 import asyncio
 import os
 import json
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 # ====== SERVER UCHUN SOZLAMALAR ======
 BOT_TOKEN = os.environ.get("BOT_TOKEN")
@@ -70,6 +72,19 @@ def on_snapshot(doc_snapshot, changes, read_time):
                             asyncio.create_task(send_to_all(data, f"⚔️ Natija:\n{winner.get('avatar', '')} {winner['name']} — {loser.get('avatar', '')} {loser['name']}\n\nG'olib: {winner['name']}"))
                     last_state['matches_done'].append(m['id'])
 
+# ✅ RENDER UCHUN PORT OCHISH (Health Check)
+class HealthCheckHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-type", "text/plain")
+        self.end_headers()
+        self.wfile.write(b"Bot ishlayapti")
+
+def run_health_check():
+    port = int(os.environ.get("PORT", 8080))
+    server = HTTPServer(('0.0.0.0', port), HealthCheckHandler)
+    server.serve_forever()
+
 async def main():
     global last_state
     last_state = {'posts': [], 'matches_done': [], 'week_done': None}
@@ -79,4 +94,7 @@ async def main():
         await asyncio.sleep(60)
 
 if __name__ == "__main__":
+    # Render portni ko'rishi uchun orqa fonda kichik sayt ochamiz
+    threading.Thread(target=run_health_check, daemon=True).start()
+    # Botni ishga tushamiz
     asyncio.run(main())
