@@ -72,29 +72,21 @@ def on_snapshot(doc_snapshot, changes, read_time):
                             asyncio.create_task(send_to_all(data, f"⚔️ Natija:\n{winner.get('avatar', '')} {winner['name']} — {loser.get('avatar', '')} {loser['name']}\n\nG'olib: {winner['name']}"))
                     last_state['matches_done'].append(m['id'])
 
-# ✅ RENDER UCHUN PORT OCHISH (Health Check)
+# ✅ RENDER UCHUN PORT OCHISH (Oddiy va xatosiz usul)
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
 class HealthCheckHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
         self.send_header("Content-type", "text/plain")
         self.end_headers()
-        self.wfile.write(b"Bot ishlayapti")
+        self.wfile.write(b"OK")
 
 def run_health_check():
     port = int(os.environ.get("PORT", 8080))
     server = HTTPServer(('0.0.0.0', port), HealthCheckHandler)
     server.serve_forever()
 
-async def main():
-    global last_state
-    last_state = {'posts': [], 'matches_done': [], 'week_done': None}
-    print("Bot ishga tushdi. O'zgarishlarni kuzatmoqda...")
-    doc_ref.on_snapshot(on_snapshot)
-    while True:
-        await asyncio.sleep(60)
-
 if __name__ == "__main__":
-    # Render portni ko'rishi uchun orqa fonda kichik sayt ochamiz
     threading.Thread(target=run_health_check, daemon=True).start()
-    # Botni ishga tushamiz
     asyncio.run(main())
