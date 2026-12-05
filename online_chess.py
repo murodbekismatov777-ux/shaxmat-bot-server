@@ -18,13 +18,23 @@ from firebase_admin import credentials, firestore
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN")
 FIREBASE_JSON = os.environ.get("FIREBASE_JSON")
-if not BOT_TOKEN or not FIREBASE_JSON:
-    raise RuntimeError("BOT_TOKEN va FIREBASE_JSON Render Environment'da bo'lishi kerak")
+db = None
+state_ref = None
 
-if not firebase_admin._apps:
-    firebase_admin.initialize_app(credentials.Certificate(json.loads(FIREBASE_JSON)))
-db = firestore.client()
-state_ref = db.document("chess/state")
+
+def ensure_firebase():
+    global db, state_ref
+    if not BOT_TOKEN or not FIREBASE_JSON:
+        raise HTTPException(503, "Server sozlamalari tugallanmagan. Administrator Render Environment'da BOT_TOKEN va FIREBASE_JSON ni kiritsin.")
+    if db is None:
+        try:
+            if not firebase_admin._apps:
+                firebase_admin.initialize_app(credentials.Certificate(json.loads(FIREBASE_JSON)))
+            db = firestore.client()
+            state_ref = db.document("chess/state")
+        except Exception:
+            raise HTTPException(503, "Firebase ulanish sozlamasi noto'g'ri. Administrator Render Environment'ni tekshirsin.")
+    return db
 
 app = FastAPI(title="Shaxmat Liga Online Chess", version="0.1.0")
 app.add_middleware(
@@ -41,6 +51,8 @@ connections = defaultdict(set)
 
 
 def verify_telegram_init_data(init_data: str) -> dict:
+    if not BOT_TOKEN:
+        raise HTTPException(503, "Server sozlamalari hali yakunlanmagan.")
     if not init_data or len(init_data) > 8192:
         raise HTTPException(401, "Telegram sessiyasi topilmadi. Mini App ichidan kiring.")
     values = dict(parse_qsl(init_data, keep_blank_values=True))
@@ -327,11 +339,19 @@ async def broadcast(game_id, game):
 
 @app.get("/health")
 def health():
-    return {"service": "online-chess", "status": "ok", "engine": "python-chess", "time_control": "5+0"}
+    configured = bool(BOT_TOKEN and FIREBASE_JSON)
+    return {
+        "service": "online-chess",
+        "status": "ok" if configured else "configuration_required",
+        "engine": "python-chess",
+        "time_control": "5+0",
+        "configured": configured,
+    }
 
 
 @app.post("/api/my-match")
 def my_match(payload: dict):
+    ensure_firebase()
     auth = verify_telegram_init_data(payload.get("initData", ""))
     snap = state_ref.get()
     if not snap.exists:
@@ -364,6 +384,7 @@ def my_match(payload: dict):
 
 @app.post("/api/join/{week_number}/{match_id}")
 async def join(week_number: int, match_id: str, payload: dict):
+    ensure_firebase()
     auth = verify_telegram_init_data(payload.get("initData", ""))
     game = join_game_transaction(week_number, match_id, auth["tg"])
     await broadcast(game["id"], game)
@@ -373,6 +394,7 @@ async def join(week_number: int, match_id: str, payload: dict):
 @app.websocket("/ws/{game_id}")
 async def game_socket(websocket: WebSocket, game_id: str, initData: str = ""):
     try:
+        ensure_firebase()
         auth = verify_telegram_init_data(initData)
     except HTTPException:
         await websocket.close(code=4401)
