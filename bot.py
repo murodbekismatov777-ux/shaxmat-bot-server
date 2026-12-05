@@ -35,6 +35,12 @@ bot = Bot(token=BOT_TOKEN)
 event_loop = None
 last_state = {"posts": set(), "matches_done": set(), "week_done": None, "final_done": set(), "inquiries": set(), "inquiries_pending": set()}
 snapshot_initialized = False
+health_state = {
+    "telegram_polling": False,
+    "firebase_listener": False,
+    "last_snapshot": None,
+    "last_heartbeat": None,
+}
 
 
 async def send_to_all(data, message):
@@ -95,6 +101,8 @@ def schedule_inquiry(inquiry):
 
 def on_snapshot(doc_snapshot, changes, read_time):
     global snapshot_initialized
+    health_state["firebase_listener"] = True
+    health_state["last_snapshot"] = datetime.now(TZ).isoformat()
     # Birinchi snapshot faqat mavjud tarixni belgilaydi; eski xabarlar qayta yuborilmaydi.
     for snapshot in doc_snapshot:
         if not snapshot.exists:
@@ -272,12 +280,27 @@ def current_reminder_slot(now):
 
 class HealthCheckHandler(BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path.split("?", 1)[0] != "/health":
+            self.send_response(404)
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            return
+
+        payload = {
+            "service": "ok",
+            "telegram": "polling" if health_state["telegram_polling"] else "starting",
+            "firebase": "connected" if health_state["firebase_listener"] else "waiting",
+            "last_snapshot": health_state["last_snapshot"],
+            "last_heartbeat": health_state["last_heartbeat"],
+        }
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(200)
-        self.send_header("Content-type", "text/plain; charset=utf-8")
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
-        self.wfile.write(b"Shaxmat bot ishlayapti")
+        self.wfile.write(body)
 
     def log_message(self, format, *args):
         return
@@ -308,6 +331,7 @@ async def main():
     await application.start()
     if application.updater:
         await application.updater.start_polling(drop_pending_updates=True)
+        health_state["telegram_polling"] = True
 
     await bot.initialize()
     print("Bot ishga tushdi. /test buyrug'i va kunlik eslatmalar faol.")
@@ -316,6 +340,8 @@ async def main():
     last_checked_slot = None
     try:
         while True:
+            health_state["last_heartbeat"] = datetime.now(TZ).isoformat()
+            health_state["telegram_polling"] = bool(application.updater and application.updater.running)
             now = datetime.now(TZ)
             slot = current_reminder_slot(now)
             day_slot = f"{now.date().isoformat()}-{slot}" if slot else None
