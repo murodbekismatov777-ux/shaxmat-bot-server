@@ -69,7 +69,7 @@ def on_snapshot(doc_snapshot, changes, read_time):
                 last_state["week_done"] = week.get("n")
             for match in week.get("matches", []):
                 if match.get("r") and match.get("id"):
-                    last_state["matches_done"].add(match["id"])
+                    last_state["matches_done"].add(str(week.get("n")) + ":" + str(match["id"]))
             snapshot_initialized = True
             print("Mavjud Firestore tarixi belgilandi; eski xabarlar qayta yuborilmaydi.")
             continue
@@ -101,7 +101,8 @@ def on_snapshot(doc_snapshot, changes, read_time):
 
         for match in week.get("matches", []):
             match_id = match.get("id")
-            if match.get("r") and match_id not in last_state["matches_done"]:
+            match_key = str(week.get("n")) + ":" + str(match_id)
+            if match.get("r") and match_key not in last_state["matches_done"]:
                 winner_id = match.get("a") if match.get("r") == "a" else (
                     match.get("b") if match.get("r") == "b" else None
                 )
@@ -118,7 +119,7 @@ def on_snapshot(doc_snapshot, changes, read_time):
                             f"G'olib: {winner.get('name', '')}",
                         )
                 if match_id:
-                    last_state["matches_done"].add(match_id)
+                    last_state["matches_done"].add(match_key)
 
 
 def claim_reminder(key):
