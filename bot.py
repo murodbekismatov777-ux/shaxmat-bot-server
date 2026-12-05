@@ -70,11 +70,11 @@ async def send_inquiry_to_admin(inquiry):
         await bot.send_message(
             chat_id=ADMIN_TG_ID,
             text=(
-                "📩 YANGI MUROJAAT\\n\\n"
-                f"👤 O'yinchi: {player_name}\\n"
-                f"🕒 Vaqt: {sent_at}\\n"
-                f"🆔 Telegram ID: {player_tg}\\n\\n"
-                f"💬 Xabar:\\n{message_text}"
+                "📩 YANGI MUROJAAT\n\n"
+                f"👤 O'yinchi: {player_name}\n"
+                f"🕒 Vaqt: {sent_at}\n"
+                f"🆔 Telegram ID: {player_tg}\n\n"
+                f"💬 Xabar:\n{message_text}"
             ),
         )
         last_state["inquiries"].add(inquiry_id)
@@ -156,7 +156,7 @@ def on_snapshot(doc_snapshot, changes, read_time):
             winner_id = final.get("a") if final.get("r") == "a" else final.get("b")
             winner = next((p for p in data.get("players", []) if str(p.get("id")) == str(winner_id)), None)
             if winner:
-                schedule_message(data, f"👑 Toj uchun final yakunlandi!\\n\\n🏆 Yangi chempion: {winner.get('avatar', '')} {winner.get('name', '')}")
+                schedule_message(data, f"👑 Toj uchun final yakunlandi!\n\n🏆 Yangi chempion: {winner.get('avatar', '')} {winner.get('name', '')}")
             last_state["final_done"].add(final_key)
 
         for match in week.get("matches", []):
