@@ -351,6 +351,7 @@ def my_match(payload: dict):
 def join(week_number: int, match_id: str, payload: dict):
     auth = verify_telegram_init_data(payload.get("initData", ""))
     game = join_game_transaction(week_number, match_id, auth["tg"])
+    await broadcast(game["id"], game)
     return {"game": public_state(game), "ready": game.get("ready", [])}
 
 
