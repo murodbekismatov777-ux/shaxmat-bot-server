@@ -1,92 +1,235 @@
+import asyncio
+import hashlib
+import json
+import os
+import threading
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from zoneinfo import ZoneInfo
+
 import firebase_admin
 from firebase_admin import credentials, firestore
+from google.api_core.exceptions import AlreadyExists
 from telegram import Bot
-import asyncio
-import os
-import json
-import threading
-from http.server import BaseHTTPRequestHandler, HTTPServer
 
-# ====== SERVER UCHUN SOZLAMALAR ======
+# ===== SERVER SOZLAMALARI =====
 BOT_TOKEN = os.environ.get("BOT_TOKEN")
 FIREBASE_JSON = os.environ.get("FIREBASE_JSON")
+TZ = ZoneInfo("Asia/Tashkent")
 
 if not BOT_TOKEN or not FIREBASE_JSON:
-    print("XATOLIK: BOT_TOKEN yoki FIREBASE_JSON topilmadi!")
-    exit()
+    raise RuntimeError("BOT_TOKEN yoki FIREBASE_JSON Render Environment'da topilmadi")
 
-# Firebase'ga ulanish
 try:
     cred_dict = json.loads(FIREBASE_JSON)
-    cred = credentials.Certificate(cred_dict)
-    firebase_admin.initialize_app(cred)
+    firebase_admin.initialize_app(credentials.Certificate(cred_dict))
     db = firestore.client()
-    doc_ref = db.document('chess/state')
+    doc_ref = db.document("chess/state")
     print("Firebase'ga muvaffaqiyatli ulandi.")
-except Exception as e:
-    print(f"Firebase'ga ulanishda xatolik: {e}")
-    exit()
+except Exception as exc:
+    raise RuntimeError(f"Firebase'ga ulanishda xatolik: {exc}") from exc
 
 bot = Bot(token=BOT_TOKEN)
+event_loop = None
+last_state = {"posts": set(), "matches_done": set(), "week_done": None}
 
-async def send_to_all(data, text):
-    print(f"Yuborilmoqda: {text[:30]}...")
-    for player in data.get('players', []):
-        tg_id = player.get('tg')
-        if tg_id and not str(tg_id).startswith('dev'):
-            try:
-                await bot.send_message(chat_id=tg_id, text=text)
-            except Exception as e:
-                print(f"Xatolik ({player.get('name')}): {e}")
+
+async def send_to_all(data, message):
+    print(f"Yuborilmoqda: {message[:50]}...")
+    for player in data.get("players", []):
+        tg_id = player.get("tg")
+        if not tg_id or str(tg_id).startswith("dev"):
+            continue
+        try:
+            await bot.send_message(chat_id=tg_id, text=message)
+        except Exception as exc:
+            print(f"Xabar yuborilmadi ({player.get('name')}): {exc}")
+
+
+def schedule_message(data, message):
+    if event_loop and not event_loop.is_closed():
+        asyncio.run_coroutine_threadsafe(send_to_all(data, message), event_loop)
+
 
 def on_snapshot(doc_snapshot, changes, read_time):
-    for doc in doc_snapshot:
-        if not doc.exists: continue
-        data = doc.to_dict()
-        
-        posts = data.get('posts', [])
+    # Firestore listener alohida threadda ishlaydi; coroutine asosiy event loop'ga yuboriladi.
+    for snapshot in doc_snapshot:
+        if not snapshot.exists:
+            continue
+        data = snapshot.to_dict() or {}
+        posts = data.get("posts", [])
         if posts:
             last_post = posts[-1]
-            if last_post.get('id') not in last_state['posts']:
-                asyncio.create_task(send_to_all(data, f"📢 Admin e'loni:\n\n{last_post['text']}"))
-                last_state['posts'].append(last_post['id'])
-        
-        week = data.get('week')
-        if week and week.get('done'):
-            if last_state['week_done'] != week.get('n'):
-                champion_id = week.get('champion')
-                champion = next((p for p in data.get('players', []) if p['id'] == champion_id), None)
-                if champion:
-                    asyncio.create_task(send_to_all(data, f"🏆 {week['n']}-hafta yakunlandi!\n\nChempion: {champion.get('avatar', '')} {champion['name']}"))
-                last_state['week_done'] = week.get('n')
-        
-        if week:
-            for m in week.get('matches', []):
-                if m.get('r') and m['id'] not in last_state['matches_done']:
-                    winner_id = m['a'] if m['r'] == 'a' else m['b'] if m['r'] == 'b' else None
-                    if winner_id:
-                        winner = next((p for p in data.get('players', []) if p['id'] == winner_id), None)
-                        loser_id = m['b'] if winner_id == m['a'] else m['a']
-                        loser = next((p for p in data.get('players', []) if p['id'] == loser_id), None)
-                        if winner and loser:
-                            asyncio.create_task(send_to_all(data, f"⚔️ Natija:\n{winner.get('avatar', '')} {winner['name']} — {loser.get('avatar', '')} {loser['name']}\n\nG'olib: {winner['name']}"))
-                    last_state['matches_done'].append(m['id'])
+            post_id = last_post.get("id")
+            if post_id and post_id not in last_state["posts"]:
+                schedule_message(data, f"📢 Admin e'loni:\n\n{last_post.get('text', '')}")
+                last_state["posts"].add(post_id)
 
-# ✅ RENDER UCHUN PORT OCHISH (Oddiy va xatosiz usul)
-from http.server import BaseHTTPRequestHandler, HTTPServer
+        week = data.get("week")
+        if not week:
+            continue
+
+        if week.get("done") and last_state["week_done"] != week.get("n"):
+            champion_id = week.get("champion")
+            champion = next(
+                (p for p in data.get("players", []) if str(p.get("id")) == str(champion_id)),
+                None,
+            )
+            if champion:
+                schedule_message(
+                    data,
+                    f"🏆 {week.get('n')}-hafta yakunlandi!\n\n"
+                    f"Chempion: {champion.get('avatar', '')} {champion.get('name', '')}",
+                )
+            last_state["week_done"] = week.get("n")
+
+        for match in week.get("matches", []):
+            match_id = match.get("id")
+            if match.get("r") and match_id not in last_state["matches_done"]:
+                winner_id = match.get("a") if match.get("r") == "a" else (
+                    match.get("b") if match.get("r") == "b" else None
+                )
+                if winner_id:
+                    players = data.get("players", [])
+                    winner = next((p for p in players if str(p.get("id")) == str(winner_id)), None)
+                    loser_id = match.get("b") if str(winner_id) == str(match.get("a")) else match.get("a")
+                    loser = next((p for p in players if str(p.get("id")) == str(loser_id)), None)
+                    if winner and loser:
+                        schedule_message(
+                            data,
+                            f"⚔️ Natija:\n{winner.get('avatar', '')} {winner.get('name', '')} — "
+                            f"{loser.get('avatar', '')} {loser.get('name', '')}\n\n"
+                            f"G'olib: {winner.get('name', '')}",
+                        )
+                if match_id:
+                    last_state["matches_done"].add(match_id)
+
+
+def claim_reminder(key):
+    # .create() atomar: Render qayta ishga tushsa ham shu eslatma ikkinchi marta ketmaydi.
+    marker_id = hashlib.sha256(key.encode("utf-8")).hexdigest()
+    marker_ref = db.collection("chess_bot_reminders").document(marker_id)
+    try:
+        marker_ref.create({"sentAt": firestore.SERVER_TIMESTAMP})
+        return True
+    except AlreadyExists:
+        return False
+
+
+async def send_daily_reminders(slot):
+    snapshot = doc_ref.get()
+    if not snapshot.exists:
+        return
+    data = snapshot.to_dict() or {}
+    week = data.get("week")
+    if not week or week.get("done"):
+        return
+
+    now = datetime.now(TZ)
+    weekday = now.weekday()  # Dushanba=0 ... Yakshanba=6
+    players = {str(p.get("id")): p for p in data.get("players", [])}
+    sent_count = 0
+
+    for match in week.get("matches", []):
+        if match.get("r") or match.get("f"):
+            continue
+        try:
+            match_day = int(match.get("d", 0))
+        except (TypeError, ValueError):
+            match_day = 0
+        # Ilova qoidasi: uchrashuv kuni kelganidan keyin natija kiritilguncha eslatiladi.
+        if weekday < match_day:
+            continue
+
+        player_a = players.get(str(match.get("a")))
+        player_b = players.get(str(match.get("b")))
+        if not player_a or not player_b:
+            continue
+
+        for player, opponent in ((player_a, player_b), (player_b, player_a)):
+            tg_id = player.get("tg")
+            if not tg_id or str(tg_id).startswith("dev"):
+                continue
+
+            key = (
+                f"{week.get('n')}|{now.date().isoformat()}|{slot}|"
+                f"{match.get('id')}|{player.get('id')}"
+            )
+            if not claim_reminder(key):
+                continue
+
+            if slot == "morning":
+                message = (
+                    f"♟️ Bugun Shaxmat Liga uchrashuvingiz bor!\n\n"
+                    f"Raqibingiz: {opponent.get('avatar', '')} {opponent.get('name', 'Raqib')}\n\n"
+                    "Bugun o'yinni kelishib o'ynang. Tugagach, Mini App'da natijani kiriting."
+                )
+            else:
+                message = (
+                    f"⏰ Shaxmat Liga eslatmasi\n\n"
+                    f"Bugungi raqibingiz: {opponent.get('avatar', '')} {opponent.get('name', 'Raqib')}\n\n"
+                    "Uchrashuv natijasi hali kiritilmagan. O'yinni yakunlab, natijani Mini App'da belgilang."
+                )
+            try:
+                await bot.send_message(chat_id=tg_id, text=message)
+                sent_count += 1
+            except Exception as exc:
+                print(f"Eslatma yuborilmadi ({player.get('name')}): {exc}")
+
+    print(f"{slot} eslatmalari: {sent_count} ta xabar yuborildi.")
+
+
+def current_reminder_slot(now):
+    # Vaqtlar Toshkent vaqti bilan. 15 daqiqalik oraliq Render qayta ishga tushsa ham ushlab qoladi.
+    minute_of_day = now.hour * 60 + now.minute
+    if 9 * 60 <= minute_of_day < 9 * 60 + 15:
+        return "morning"
+    if 20 * 60 <= minute_of_day < 20 * 60 + 15:
+        return "evening"
+    return None
+
 
 class HealthCheckHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
-        self.send_header("Content-type", "text/plain")
+        self.send_header("Content-type", "text/plain; charset=utf-8")
         self.end_headers()
-        self.wfile.write(b"OK")
+        self.wfile.write(b"Shaxmat bot ishlayapti")
+
+    def log_message(self, format, *args):
+        return
+
 
 def run_health_check():
     port = int(os.environ.get("PORT", 8080))
-    server = HTTPServer(('0.0.0.0', port), HealthCheckHandler)
+    server = ThreadingHTTPServer(("0.0.0.0", port), HealthCheckHandler)
     server.serve_forever()
+
+
+async def main():
+    global event_loop
+    event_loop = asyncio.get_running_loop()
+    await bot.initialize()
+    print("Bot ishga tushdi. Firestore va kunlik eslatmalar kuzatilmoqda.")
+    doc_ref.on_snapshot(on_snapshot)
+
+    last_checked_slot = None
+    while True:
+        now = datetime.now(TZ)
+        slot = current_reminder_slot(now)
+        day_slot = f"{now.date().isoformat()}-{slot}" if slot else None
+        if slot and day_slot != last_checked_slot:
+            last_checked_slot = day_slot
+            try:
+                await send_daily_reminders(slot)
+            except Exception as exc:
+                print(f"Kunlik eslatma tekshiruvida xatolik: {exc}")
+        await asyncio.sleep(30)
+
 
 if __name__ == "__main__":
     threading.Thread(target=run_health_check, daemon=True).start()
-    asyncio.run(main())
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        print("Bot to'xtatildi.")
