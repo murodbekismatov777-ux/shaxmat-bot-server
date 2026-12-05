@@ -340,8 +340,15 @@ def my_match(payload: dict):
     week = data.get("week") or {}
     player = player_for_tg(data, auth["tg"])
     matches = []
+    today = datetime.now(ZoneInfo("Asia/Tashkent")).weekday()
     if not week.get("done"):
         for match in week.get("matches", []):
+            try:
+                scheduled_day = int(match.get("d", 0))
+            except (TypeError, ValueError):
+                continue
+            if today < scheduled_day:
+                continue
             if not match.get("f") and not match.get("r") and str(player["id"]) in (
                 str(match.get("a")), str(match.get("b"))
             ):
