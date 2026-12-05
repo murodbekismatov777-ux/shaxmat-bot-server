@@ -32,7 +32,7 @@ except Exception as exc:
 
 bot = Bot(token=BOT_TOKEN)
 event_loop = None
-last_state = {"posts": set(), "matches_done": set(), "week_done": None}
+last_state = {"posts": set(), "matches_done": set(), "week_done": None, "final_done": set()}
 snapshot_initialized = False
 
 
@@ -70,6 +70,9 @@ def on_snapshot(doc_snapshot, changes, read_time):
             for match in week.get("matches", []):
                 if match.get("r") and match.get("id"):
                     last_state["matches_done"].add(str(week.get("n")) + ":" + str(match["id"]))
+            final = week.get("final") or {}
+            if final.get("r"):
+                last_state["final_done"].add(str(week.get("n")))
             snapshot_initialized = True
             print("Mavjud Firestore tarixi belgilandi; eski xabarlar qayta yuborilmaydi.")
             continue
@@ -98,6 +101,15 @@ def on_snapshot(doc_snapshot, changes, read_time):
                     f"Chempion: {champion.get('avatar', '')} {champion.get('name', '')}",
                 )
             last_state["week_done"] = week.get("n")
+
+        final = week.get("final") or {}
+        final_key = str(week.get("n"))
+        if final.get("r") in ("a", "b") and final_key not in last_state["final_done"]:
+            winner_id = final.get("a") if final.get("r") == "a" else final.get("b")
+            winner = next((p for p in data.get("players", []) if str(p.get("id")) == str(winner_id)), None)
+            if winner:
+                schedule_message(data, f"👑 Toj uchun final yakunlandi!\\n\\n🏆 Yangi chempion: {winner.get('avatar', '')} {winner.get('name', '')}")
+            last_state["final_done"].add(final_key)
 
         for match in week.get("matches", []):
             match_id = match.get("id")
