@@ -16,6 +16,7 @@ from telegram.ext import Application, CommandHandler, ContextTypes
 # ===== SERVER SOZLAMALARI =====
 BOT_TOKEN = os.environ.get("BOT_TOKEN")
 FIREBASE_JSON = os.environ.get("FIREBASE_JSON")
+ADMIN_TG_ID = os.environ.get("ADMIN_TG_ID", "7163499875")
 TZ = ZoneInfo("Asia/Tashkent")
 
 if not BOT_TOKEN or not FIREBASE_JSON:
@@ -32,7 +33,7 @@ except Exception as exc:
 
 bot = Bot(token=BOT_TOKEN)
 event_loop = None
-last_state = {"posts": set(), "matches_done": set(), "week_done": None, "final_done": set()}
+last_state = {"posts": set(), "matches_done": set(), "week_done": None, "final_done": set(), "inquiries": set(), "inquiries_pending": set()}
 snapshot_initialized = False
 
 
@@ -53,6 +54,45 @@ def schedule_message(data, message):
         asyncio.run_coroutine_threadsafe(send_to_all(data, message), event_loop)
 
 
+async def send_inquiry_to_admin(inquiry):
+    inquiry_id = str(inquiry.get("id") or "")
+    try:
+        player_name = str(inquiry.get("playerName") or "Noma'lum")
+        player_tg = str(inquiry.get("tg") or "ko'rsatilmagan")
+        message_text = str(inquiry.get("text") or "").strip()
+        if not message_text:
+            return
+        date_value = inquiry.get("date")
+        try:
+            sent_at = datetime.fromtimestamp(float(date_value) / 1000, TZ).strftime("%d.%m.%Y %H:%M")
+        except (TypeError, ValueError, OSError):
+            sent_at = "Vaqt ko'rsatilmagan"
+        await bot.send_message(
+            chat_id=ADMIN_TG_ID,
+            text=(
+                "📩 YANGI MUROJAAT\\n\\n"
+                f"👤 O'yinchi: {player_name}\\n"
+                f"🕒 Vaqt: {sent_at}\\n"
+                f"🆔 Telegram ID: {player_tg}\\n\\n"
+                f"💬 Xabar:\\n{message_text}"
+            ),
+        )
+        last_state["inquiries"].add(inquiry_id)
+        print(f"Yangi murojaat adminga yuborildi: {inquiry_id}")
+    except Exception as exc:
+        print(f"Murojaat adminga yuborilmadi ({inquiry_id}): {exc}")
+    finally:
+        last_state["inquiries_pending"].discard(inquiry_id)
+
+
+def schedule_inquiry(inquiry):
+    inquiry_id = str(inquiry.get("id") or "")
+    if not inquiry_id or inquiry_id in last_state["inquiries"] or inquiry_id in last_state["inquiries_pending"]:
+        return
+    if event_loop and not event_loop.is_closed():
+        last_state["inquiries_pending"].add(inquiry_id)
+        asyncio.run_coroutine_threadsafe(send_inquiry_to_admin(inquiry), event_loop)
+
 def on_snapshot(doc_snapshot, changes, read_time):
     global snapshot_initialized
     # Birinchi snapshot faqat mavjud tarixni belgilaydi; eski xabarlar qayta yuborilmaydi.
@@ -64,6 +104,9 @@ def on_snapshot(doc_snapshot, changes, read_time):
             for post in data.get("posts", []):
                 if post.get("id"):
                     last_state["posts"].add(post["id"])
+            for inquiry in data.get("inquiries", []):
+                if inquiry.get("id"):
+                    last_state["inquiries"].add(str(inquiry["id"]))
             week = data.get("week") or {}
             if week.get("done"):
                 last_state["week_done"] = week.get("n")
@@ -76,6 +119,11 @@ def on_snapshot(doc_snapshot, changes, read_time):
             snapshot_initialized = True
             print("Mavjud Firestore tarixi belgilandi; eski xabarlar qayta yuborilmaydi.")
             continue
+        for inquiry in data.get("inquiries", []):
+            inquiry_id = str(inquiry.get("id") or "")
+            if inquiry_id and inquiry_id not in last_state["inquiries"]:
+                schedule_inquiry(inquiry)
+
         posts = data.get("posts", [])
         if posts:
             last_post = posts[-1]
