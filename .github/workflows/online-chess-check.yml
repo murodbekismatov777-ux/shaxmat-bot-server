@@ -1,0 +1,29 @@
+name: Online chess backend syntax check
+
+on:
+  push:
+    branches:
+      - feature/online-chess
+    paths:
+      - "online_chess.py"
+      - "requirements-online-chess.txt"
+      - ".github/workflows/online-chess-check.yml"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "online_chess.py"
+      - "requirements-online-chess.txt"
+
+jobs:
+  compile:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install backend dependencies
+        run: pip install -r requirements-online-chess.txt
+      - name: Compile Python source
+        run: python -m py_compile online_chess.py
