@@ -69,8 +69,10 @@ def player_for_tg(data: dict, telegram_id: str) -> dict:
 
 
 def safe_game_id(week_number, match_id):
-    match_part = re.sub(r"[^a-zA-Z0-9_-]", "_", str(match_id))[:80]
-    return f"week_{week_number}_match_{match_part}"
+    raw_match = str(match_id)
+    match_part = re.sub(r"[^a-zA-Z0-9_-]", "_", raw_match)[:48]
+    suffix = hashlib.sha256(raw_match.encode("utf-8")).hexdigest()[:12]
+    return f"week_{week_number}_match_{match_part}_{suffix}"
 
 
 def get_official_match(data: dict, week_number: int, match_id: str, telegram_id: str):
@@ -201,9 +203,9 @@ def commit_move(game_id, telegram_id, uci):
                 "clock": clock,
                 "version": int(game.get("version", 0)) + 1,
             })
-            tx.set(game_ref, game)
             league_result = "a" if winner_color == "white" else "b"
             apply_result_to_league(tx, game, league_result)
+            tx.set(game_ref, game)
             return game
         board = chess.Board(game.get("fen", chess.STARTING_FEN))
         try:
