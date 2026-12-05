@@ -10,7 +10,8 @@ from zoneinfo import ZoneInfo
 import firebase_admin
 from firebase_admin import credentials, firestore
 from google.api_core.exceptions import AlreadyExists
-from telegram import Bot
+from telegram import Bot, Update
+from telegram.ext import Application, CommandHandler, ContextTypes
 
 # ===== SERVER SOZLAMALARI =====
 BOT_TOKEN = os.environ.get("BOT_TOKEN")
@@ -206,25 +207,49 @@ def run_health_check():
     server.serve_forever()
 
 
+async def test_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    # /test buyruği faqat buyruq yuborgan foydalanuvchiga javob beradi.
+    if update.effective_message:
+        await update.effective_message.reply_text(
+            "✅ Test muvaffaqiyatli! Shaxmat Liga bot ishlayapti.\n"
+            "Telegram bilan aloqa joyida."
+        )
+
+
 async def main():
     global event_loop
     event_loop = asyncio.get_running_loop()
+
+    application = Application.builder().token(BOT_TOKEN).build()
+    application.add_handler(CommandHandler("test", test_command))
+    await application.initialize()
+    await application.start()
+    if application.updater:
+        await application.updater.start_polling(drop_pending_updates=True)
+
     await bot.initialize()
-    print("Bot ishga tushdi. Firestore va kunlik eslatmalar kuzatilmoqda.")
+    print("Bot ishga tushdi. /test buyrug'i va kunlik eslatmalar faol.")
     doc_ref.on_snapshot(on_snapshot)
 
     last_checked_slot = None
-    while True:
-        now = datetime.now(TZ)
-        slot = current_reminder_slot(now)
-        day_slot = f"{now.date().isoformat()}-{slot}" if slot else None
-        if slot and day_slot != last_checked_slot:
-            last_checked_slot = day_slot
-            try:
-                await send_daily_reminders(slot)
-            except Exception as exc:
-                print(f"Kunlik eslatma tekshiruvida xatolik: {exc}")
-        await asyncio.sleep(30)
+    try:
+        while True:
+            now = datetime.now(TZ)
+            slot = current_reminder_slot(now)
+            day_slot = f"{now.date().isoformat()}-{slot}" if slot else None
+            if slot and day_slot != last_checked_slot:
+                last_checked_slot = day_slot
+                try:
+                    await send_daily_reminders(slot)
+                except Exception as exc:
+                    print(f"Kunlik eslatma tekshiruvida xatolik: {exc}")
+            await asyncio.sleep(30)
+    finally:
+        if application.updater and application.updater.running:
+            await application.updater.stop()
+        await application.stop()
+        await application.shutdown()
+        await bot.shutdown()
 
 
 if __name__ == "__main__":
