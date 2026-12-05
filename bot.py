@@ -33,6 +33,7 @@ except Exception as exc:
 bot = Bot(token=BOT_TOKEN)
 event_loop = None
 last_state = {"posts": set(), "matches_done": set(), "week_done": None}
+snapshot_initialized = False
 
 
 async def send_to_all(data, message):
@@ -53,11 +54,25 @@ def schedule_message(data, message):
 
 
 def on_snapshot(doc_snapshot, changes, read_time):
-    # Firestore listener alohida threadda ishlaydi; coroutine asosiy event loop'ga yuboriladi.
+    global snapshot_initialized
+    # Birinchi snapshot faqat mavjud tarixni belgilaydi; eski xabarlar qayta yuborilmaydi.
     for snapshot in doc_snapshot:
         if not snapshot.exists:
             continue
         data = snapshot.to_dict() or {}
+        if not snapshot_initialized:
+            for post in data.get("posts", []):
+                if post.get("id"):
+                    last_state["posts"].add(post["id"])
+            week = data.get("week") or {}
+            if week.get("done"):
+                last_state["week_done"] = week.get("n")
+            for match in week.get("matches", []):
+                if match.get("r") and match.get("id"):
+                    last_state["matches_done"].add(match["id"])
+            snapshot_initialized = True
+            print("Mavjud Firestore tarixi belgilandi; eski xabarlar qayta yuborilmaydi.")
+            continue
         posts = data.get("posts", [])
         if posts:
             last_post = posts[-1]
@@ -138,8 +153,8 @@ async def send_daily_reminders(slot):
             match_day = int(match.get("d", 0))
         except (TypeError, ValueError):
             match_day = 0
-        # Ilova qoidasi: uchrashuv kuni kelganidan keyin natija kiritilguncha eslatiladi.
-        if weekday < match_day:
+        # Eslatma faqat uchrashuv belgilangan kunida yuboriladi.
+        if weekday != match_day:
             continue
 
         player_a = players.get(str(match.get("a")))
@@ -156,7 +171,9 @@ async def send_daily_reminders(slot):
                 f"{week.get('n')}|{now.date().isoformat()}|{slot}|"
                 f"{match.get('id')}|{player.get('id')}"
             )
-            if not claim_reminder(key):
+            marker_id = hashlib.sha256(key.encode("utf-8")).hexdigest()
+            marker_ref = db.collection("chess_bot_reminders").document(marker_id)
+            if marker_ref.get().exists:
                 continue
 
             if slot == "morning":
@@ -173,6 +190,8 @@ async def send_daily_reminders(slot):
                 )
             try:
                 await bot.send_message(chat_id=tg_id, text=message)
+                # Faqat Telegram muvaffaqiyatli qabul qilgandan keyin yuborilgan deb belgilaymiz.
+                marker_ref.create({"sentAt": firestore.SERVER_TIMESTAMP})
                 sent_count += 1
             except Exception as exc:
                 print(f"Eslatma yuborilmadi ({player.get('name')}): {exc}")
