@@ -45,7 +45,7 @@ app.add_middleware(
     allow_headers=["Content-Type"],
 )
 
-TIME_CONTROL_MS = 5 * 60 * 1000  # 5+0
+TIME_CONTROL_MS = 30 * 60 * 1000  # 30+0
 MAX_AUTH_AGE_SECONDS = 24 * 60 * 60
 connections = defaultdict(set)
 
@@ -344,7 +344,7 @@ def health():
         "service": "online-chess",
         "status": "ok" if configured else "configuration_required",
         "engine": "python-chess",
-        "time_control": "5+0",
+        "time_control": "30+0",
         "configured": configured,
     }
 
