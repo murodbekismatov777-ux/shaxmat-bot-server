@@ -6,6 +6,8 @@ import os
 import re
 import time
 from collections import defaultdict
+from datetime import datetime
+from zoneinfo import ZoneInfo
 from urllib.parse import parse_qsl
 
 import chess
@@ -83,6 +85,12 @@ def get_official_match(data: dict, week_number: int, match_id: str, telegram_id:
     match = next((m for m in week.get("matches", []) if str(m.get("id")) == str(match_id)), None)
     if not match or match.get("f"):
         raise HTTPException(404, "Jadvalda bunday rasmiy match yo'q.")
+    try:
+        scheduled_day = int(match.get("d", 0))
+    except (TypeError, ValueError):
+        raise HTTPException(409, "Match kuni jadvalda noto'g'ri ko'rsatilgan.")
+    if datetime.now(ZoneInfo("Asia/Tashkent")).weekday() < scheduled_day:
+        raise HTTPException(409, "Bu match kuni hali kelmagan.")
     if str(player.get("id")) not in (str(match.get("a")), str(match.get("b"))):
         raise HTTPException(403, "Bu match sizga biriktirilmagan.")
     if match.get("r"):
