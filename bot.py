@@ -209,8 +209,8 @@ def on_snapshot(doc_snapshot, changes, read_time):
                 winner_id = match.get("a") if match.get("r") == "a" else (
                     match.get("b") if match.get("r") == "b" else None
                 )
+                players = data.get("players", [])
                 if winner_id:
-                    players = data.get("players", [])
                     winner = next((p for p in players if str(p.get("id")) == str(winner_id)), None)
                     loser_id = match.get("b") if str(winner_id) == str(match.get("a")) else match.get("a")
                     loser = next((p for p in players if str(p.get("id")) == str(loser_id)), None)
@@ -220,6 +220,16 @@ def on_snapshot(doc_snapshot, changes, read_time):
                             f"⚔️ Natija:\n{winner.get('avatar', '')} {winner.get('name', '')} — "
                             f"{loser.get('avatar', '')} {loser.get('name', '')}\n\n"
                             f"G'olib: {winner.get('name', '')}",
+                        )
+                elif match.get("r") == "d":
+                    player_a = next((p for p in players if str(p.get("id")) == str(match.get("a"))), None)
+                    player_b = next((p for p in players if str(p.get("id")) == str(match.get("b"))), None)
+                    if player_a and player_b:
+                        schedule_message(
+                            data,
+                            f"🤝 Natija — durang!\n\n"
+                            f"{player_a.get('avatar', '')} {player_a.get('name', '')} — "
+                            f"{player_b.get('avatar', '')} {player_b.get('name', '')}",
                         )
                 if match_id:
                     last_state["matches_done"].add(match_key)
