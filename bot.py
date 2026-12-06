@@ -33,7 +33,7 @@ except Exception as exc:
 
 bot = Bot(token=BOT_TOKEN)
 event_loop = None
-last_state = {"posts": set(), "matches_done": set(), "week_done": None, "final_done": set(), "inquiries": set(), "inquiries_pending": set()}
+last_state = {"posts": set(), "matches_done": set(), "week_done": None, "final_done": set(), "inquiries": set(), "inquiries_pending": set(), "inquiry_replies": set(), "inquiry_replies_pending": set()}
 snapshot_initialized = False
 health_state = {
     "telegram_polling": False,
@@ -99,6 +99,36 @@ def schedule_inquiry(inquiry):
         last_state["inquiries_pending"].add(inquiry_id)
         asyncio.run_coroutine_threadsafe(send_inquiry_to_admin(inquiry), event_loop)
 
+async def send_inquiry_reply_to_player(inquiry, reply_key):
+    try:
+        player_tg = str(inquiry.get("tg") or "").strip()
+        reply_text = str(inquiry.get("reply") or "").strip()
+        if not player_tg or player_tg.startswith("dev") or not reply_text:
+            return
+        await bot.send_message(
+            chat_id=player_tg,
+            text="✉️ SHAXMAT LIGA — ADMIN JAVOBI\n\n" + reply_text + "\n\nJavobni Mini App ichidagi «Murojaat» bo‘limidan ham ko‘rishingiz mumkin.",
+        )
+        last_state["inquiry_replies"].add(reply_key)
+        print(f"Admin javobi o‘yinchiga yuborildi: {inquiry.get('id')}")
+    except Exception as exc:
+        print(f"Admin javobi Telegram orqali yuborilmadi ({inquiry.get('id')}): {exc}")
+    finally:
+        last_state["inquiry_replies_pending"].discard(reply_key)
+
+
+def schedule_inquiry_reply(inquiry):
+    inquiry_id = str(inquiry.get("id") or "")
+    reply_text = str(inquiry.get("reply") or "").strip()
+    if not inquiry_id or not reply_text:
+        return
+    reply_key = inquiry_id + ":" + str(inquiry.get("replyDate") or reply_text)
+    if reply_key in last_state["inquiry_replies"] or reply_key in last_state["inquiry_replies_pending"]:
+        return
+    if event_loop and not event_loop.is_closed():
+        last_state["inquiry_replies_pending"].add(reply_key)
+        asyncio.run_coroutine_threadsafe(send_inquiry_reply_to_player(inquiry, reply_key), event_loop)
+
 def on_snapshot(doc_snapshot, changes, read_time):
     global snapshot_initialized
     health_state["firebase_listener"] = True
@@ -115,6 +145,9 @@ def on_snapshot(doc_snapshot, changes, read_time):
             for inquiry in data.get("inquiries", []):
                 if inquiry.get("id"):
                     last_state["inquiries"].add(str(inquiry["id"]))
+                if str(inquiry.get("reply") or "").strip():
+                    reply_key = str(inquiry.get("id") or "") + ":" + str(inquiry.get("replyDate") or inquiry.get("reply"))
+                    last_state["inquiry_replies"].add(reply_key)
             week = data.get("week") or {}
             if week.get("done"):
                 last_state["week_done"] = week.get("n")
@@ -131,6 +164,8 @@ def on_snapshot(doc_snapshot, changes, read_time):
             inquiry_id = str(inquiry.get("id") or "")
             if inquiry_id and inquiry_id not in last_state["inquiries"]:
                 schedule_inquiry(inquiry)
+            if str(inquiry.get("reply") or "").strip():
+                schedule_inquiry_reply(inquiry)
 
         posts = data.get("posts", [])
         if posts:
