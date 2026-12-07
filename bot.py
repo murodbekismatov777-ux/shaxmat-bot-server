@@ -180,62 +180,25 @@ def on_snapshot(doc_snapshot, changes, read_time):
             continue
 
         if week.get("done") and last_state["week_done"] != week.get("n"):
-            champion_id = week.get("champion")
-            champion = next(
-                (p for p in data.get("players", []) if str(p.get("id")) == str(champion_id)),
-                None,
-            )
-            if champion:
-                schedule_message(
-                    data,
-                    f"🏆 {week.get('n')}-hafta yakunlandi!\n\n"
-                    f"Chempion: {champion.get('avatar', '')} {champion.get('name', '')}",
-                )
+            # Natija xabari Mini App bildirishnomasida ko‘rinadi; Telegram'ga yuborilmaydi.
             last_state["week_done"] = week.get("n")
 
         final = week.get("final") or {}
         final_key = str(week.get("n"))
         if final.get("r") in ("a", "b") and final_key not in last_state["final_done"]:
-            winner_id = final.get("a") if final.get("r") == "a" else final.get("b")
-            winner = next((p for p in data.get("players", []) if str(p.get("id")) == str(winner_id)), None)
-            if winner:
-                schedule_message(data, f"👑 Toj uchun final yakunlandi!\n\n🏆 Yangi chempion: {winner.get('avatar', '')} {winner.get('name', '')}")
+            # Final natijasi ham faqat Mini App ichida ko‘rsatiladi.
             last_state["final_done"].add(final_key)
 
         for match in week.get("matches", []):
             match_id = match.get("id")
             match_key = str(week.get("n")) + ":" + str(match_id)
             if match.get("r") and match_key not in last_state["matches_done"]:
-                winner_id = match.get("a") if match.get("r") == "a" else (
-                    match.get("b") if match.get("r") == "b" else None
-                )
-                players = data.get("players", [])
-                if winner_id:
-                    winner = next((p for p in players if str(p.get("id")) == str(winner_id)), None)
-                    loser_id = match.get("b") if str(winner_id) == str(match.get("a")) else match.get("a")
-                    loser = next((p for p in players if str(p.get("id")) == str(loser_id)), None)
-                    if winner and loser:
-                        schedule_message(
-                            data,
-                            f"⚔️ Natija:\n{winner.get('avatar', '')} {winner.get('name', '')} — "
-                            f"{loser.get('avatar', '')} {loser.get('name', '')}\n\n"
-                            f"G'olib: {winner.get('name', '')}",
-                        )
-                elif match.get("r") == "d":
-                    player_a = next((p for p in players if str(p.get("id")) == str(match.get("a"))), None)
-                    player_b = next((p for p in players if str(p.get("id")) == str(match.get("b"))), None)
-                    if player_a and player_b:
-                        schedule_message(
-                            data,
-                            f"🤝 Natija — durang!\n\n"
-                            f"{player_a.get('avatar', '')} {player_a.get('name', '')} — "
-                            f"{player_b.get('avatar', '')} {player_b.get('name', '')}",
-                        )
+                # Liga o‘yini natijasi Telegram bot orqali tarqatilmaydi.
                 if match_id:
                     last_state["matches_done"].add(match_key)
 
 
-def claim_reminder(key):
+    def claim_reminder(key):
     # .create() atomar: Render qayta ishga tushsa ham shu eslatma ikkinchi marta ketmaydi.
     marker_id = hashlib.sha256(key.encode("utf-8")).hexdigest()
     marker_ref = db.collection("chess_bot_reminders").document(marker_id)
