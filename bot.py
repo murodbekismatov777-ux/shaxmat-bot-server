@@ -198,7 +198,7 @@ def on_snapshot(doc_snapshot, changes, read_time):
                     last_state["matches_done"].add(match_key)
 
 
-    def claim_reminder(key):
+def claim_reminder(key):
     # .create() atomar: Render qayta ishga tushsa ham shu eslatma ikkinchi marta ketmaydi.
     marker_id = hashlib.sha256(key.encode("utf-8")).hexdigest()
     marker_ref = db.collection("chess_bot_reminders").document(marker_id)
