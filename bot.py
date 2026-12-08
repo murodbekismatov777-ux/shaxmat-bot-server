@@ -308,7 +308,7 @@ def verify_telegram_init_data(init_data):
         received_hash = values.pop("hash", "")
         if not received_hash:
             return None
-        data_check_string = "\\n".join(f"{key}={value}" for key, value in sorted(values.items()))
+        data_check_string = "\n".join(f"{key}={value}" for key, value in sorted(values.items()))
         secret_key = hmac.new(b"WebAppData", BOT_TOKEN.encode("utf-8"), hashlib.sha256).digest()
         calculated_hash = hmac.new(secret_key, data_check_string.encode("utf-8"), hashlib.sha256).hexdigest()
         if not hmac.compare_digest(calculated_hash, received_hash):
@@ -401,7 +401,7 @@ def call_gemini(contents, system_text):
     except (URLError, TimeoutError) as exc:
         raise RuntimeError("AI serveridan javob kelmadi. Birozdan keyin urinib ko‘ring.") from exc
     parts = result.get("candidates", [{}])[0].get("content", {}).get("parts", [])
-    answer = "\\n".join(part.get("text", "") for part in parts if part.get("text"))
+    answer = "\n".join(part.get("text", "") for part in parts if part.get("text"))
     if not answer.strip():
         raise RuntimeError("AI hozircha javob qaytarmadi. Yana bir marta urinib ko‘ring.")
     return answer.strip()
