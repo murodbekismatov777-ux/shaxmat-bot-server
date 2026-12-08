@@ -249,9 +249,9 @@ async def send_revenge_reminders(data, previous_week_n):
             await bot.send_message(
                 chat_id=tg_id,
                 text=(
-                    "⚔️ QASOS VAQTI!\\n\\n"
-                    + "O‘tgan hafta {}ga yutqazgandingiz.\\n".format(opponent.get("name", "raqib"))
-                    + "Bu hafta yana shu raqib bilan liga uchrashuvingiz bor.\\n\\n"
+                    "⚔️ QASOS VAQTI!\n\n"
+                    + "O‘tgan hafta {}ga yutqazgandingiz.\n".format(opponent.get("name", "raqib"))
+                    + "Bu hafta yana shu raqib bilan liga uchrashuvingiz bor.\n\n"
                     + "Javob qaytarish vaqti keldi! Uchrashuv Mini App’da «Qasos» belgisi bilan ko‘rsatiladi."
                 ),
             )
