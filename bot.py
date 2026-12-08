@@ -3,6 +3,11 @@ import hashlib
 import json
 import os
 import threading
+import hmac
+import time
+from urllib.parse import parse_qsl
+from urllib.request import Request, urlopen
+from urllib.error import HTTPError, URLError
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from zoneinfo import ZoneInfo
@@ -286,6 +291,172 @@ def current_reminder_slot(now):
     return None
 
 
+
+# LIGA_AI_BACKEND_V1: free-tier Gemini proxy; never expose API key to Mini App.
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
+LIGA_AI_PLAYER_LIMIT = 10
+LIGA_AI_ADMIN_LIMIT = 30
+LIGA_AI_MAX_HISTORY = 16
+
+
+def verify_telegram_init_data(init_data):
+    if not init_data or not BOT_TOKEN:
+        return None
+    try:
+        values = dict(parse_qsl(init_data, keep_blank_values=True))
+        received_hash = values.pop("hash", "")
+        if not received_hash:
+            return None
+        data_check_string = "\\n".join(f"{key}={value}" for key, value in sorted(values.items()))
+        secret_key = hmac.new(b"WebAppData", BOT_TOKEN.encode("utf-8"), hashlib.sha256).digest()
+        calculated_hash = hmac.new(secret_key, data_check_string.encode("utf-8"), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(calculated_hash, received_hash):
+            return None
+        auth_date = int(values.get("auth_date", "0"))
+        if auth_date <= 0 or time.time() - auth_date > 86400 or auth_date > time.time() + 60:
+            return None
+        user = json.loads(values.get("user", "{}"))
+        user_id = str(user.get("id") or "")
+        return user_id or None
+    except (ValueError, TypeError, json.JSONDecodeError):
+        return None
+
+
+def reserve_liga_ai_request(user_id, day_key, daily_limit):
+    usage_ref = db.collection("liga_ai_usage").document(f"{user_id}_{day_key}")
+    transaction = db.transaction()
+
+    @firestore.transactional
+    def reserve(tx):
+        snapshot = usage_ref.get(transaction=tx)
+        used = int((snapshot.to_dict() or {}).get("count", 0)) if snapshot.exists else 0
+        if used >= daily_limit:
+            return False, used
+        tx.set(usage_ref, {"count": used + 1, "date": day_key}, merge=True)
+        return True, used + 1
+
+    return reserve(transaction)
+
+
+def release_liga_ai_request(user_id, day_key):
+    usage_ref = db.collection("liga_ai_usage").document(f"{user_id}_{day_key}")
+    transaction = db.transaction()
+
+    @firestore.transactional
+    def release(tx):
+        snapshot = usage_ref.get(transaction=tx)
+        if snapshot.exists:
+            used = int((snapshot.to_dict() or {}).get("count", 0))
+            tx.set(usage_ref, {"count": max(0, used - 1), "date": day_key}, merge=True)
+
+    release(transaction)
+
+
+def build_liga_ai_context(data, user_id, is_admin):
+    players = data.get("players", []) or []
+    week = data.get("week") or {}
+    if is_admin:
+        public_players = []
+        for player in players:
+            public_players.append({key: player.get(key) for key in ("name", "avatar", "points", "score", "wins", "losses", "draws", "w", "l", "d") if player.get(key) is not None})
+        completed = sum(1 for match in week.get("matches", []) if match.get("r"))
+        total = len([match for match in week.get("matches", []) if not match.get("f")])
+        return ("Siz Shaxmat Liga adminisiz. Faqat tahlil va maslahat bering; hech qanday natijani, jadvalni yoki o‘yinchini o‘zgartirmang. "
+                f"Hafta: {week.get('n', 'noma’lum')}; yakunlangan liga o‘yinlari: {completed}/{total}; o‘yinchilar ma’lumoti: "
+                + json.dumps(public_players, ensure_ascii=False))
+    player = next((p for p in players if str(p.get("tg", "")) == user_id), None)
+    if not player:
+        raise PermissionError("O‘yinchi profili topilmadi. Avval Shaxmat Liga profiliga kiring.")
+    safe_player = {key: player.get(key) for key in ("name", "avatar", "points", "score", "wins", "losses", "draws", "w", "l", "d") if player.get(key) is not None}
+    other_names = [str(p.get("name", "O‘yinchi")) for p in players if str(p.get("tg", "")) != user_id]
+    return ("Siz Shaxmat Liga o‘yinchisiga yordam beruvchi assistantsiz. Faqat shu o‘yinchining shaxsiy ma’lumotlari va umumiy qoidalar haqida gapiring. "
+            "Boshqa o‘yinchilarning shaxsiy yoki maxfiy ma’lumotlarini oshkor qilmang. Natijalarni o‘zgartirmang. "
+            f"Foydalanuvchi profili: {json.dumps(safe_player, ensure_ascii=False)}. Raqiblar nomlari: {json.dumps(other_names, ensure_ascii=False)}. "
+            f"Joriy hafta: {week.get('n', 'noma’lum')}.")
+
+
+def call_gemini(contents, system_text):
+    if not GEMINI_API_KEY:
+        raise RuntimeError("Liga AI hali ulanmagan. Admin Render sozlamalarida GEMINI_API_KEY kalitini qo‘shishi kerak.")
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
+    payload = {
+        "systemInstruction": {"parts": [{"text": system_text}]},
+        "contents": contents,
+        "generationConfig": {"temperature": 0.55, "maxOutputTokens": 550},
+    }
+    request = Request(url, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                      headers={"Content-Type": "application/json", "x-goog-api-key": GEMINI_API_KEY}, method="POST")
+    try:
+        with urlopen(request, timeout=55) as response:
+            result = json.loads(response.read().decode("utf-8"))
+    except HTTPError as exc:
+        detail = exc.read().decode("utf-8", "replace")[:1200]
+        if exc.code == 429:
+            raise RuntimeError("Google AI’ning bepul limiti tugadi yoki so‘rovlar vaqtincha cheklangan. Limit yangilangach yana urinib ko‘ring.") from exc
+        if exc.code == 503:
+            raise RuntimeError("Bepul AI serveri hozir band. Birozdan keyin qayta urinib ko‘ring.") from exc
+        print(f"Gemini API xatosi {exc.code}: {detail}")
+        raise RuntimeError("AI xizmatiga ulanishda xatolik yuz berdi. Keyinroq urinib ko‘ring.") from exc
+    except (URLError, TimeoutError) as exc:
+        raise RuntimeError("AI serveridan javob kelmadi. Birozdan keyin urinib ko‘ring.") from exc
+    parts = result.get("candidates", [{}])[0].get("content", {}).get("parts", [])
+    answer = "\\n".join(part.get("text", "") for part in parts if part.get("text"))
+    if not answer.strip():
+        raise RuntimeError("AI hozircha javob qaytarmadi. Yana bir marta urinib ko‘ring.")
+    return answer.strip()
+
+
+def handle_liga_ai(payload):
+    user_id = verify_telegram_init_data(str(payload.get("initData") or ""))
+    if not user_id:
+        return 401, {"message": "Telegram tasdiqlash muddati tugagan. Mini App’ni qayta oching."}
+    is_admin = user_id == str(ADMIN_TG_ID)
+    snapshot = doc_ref.get()
+    data = snapshot.to_dict() if snapshot.exists else {}
+    try:
+        system_text = build_liga_ai_context(data or {}, user_id, is_admin)
+    except PermissionError as exc:
+        return 403, {"message": str(exc)}
+    daily_limit = LIGA_AI_ADMIN_LIMIT if is_admin else LIGA_AI_PLAYER_LIMIT
+    day_key = datetime.now(TZ).date().isoformat()
+    usage_ref = db.collection("liga_ai_usage").document(f"{user_id}_{day_key}")
+    used = int((usage_ref.get().to_dict() or {}).get("count", 0)) if usage_ref.get().exists else 0
+    action = str(payload.get("action") or "chat")
+    chat_ref = db.collection("liga_ai_chats").document(user_id)
+    chat_snapshot = chat_ref.get()
+    history = (chat_snapshot.to_dict() or {}).get("history", []) if chat_snapshot.exists else []
+    history = [item for item in history if item.get("role") in ("user", "model") and isinstance(item.get("text"), str)][-LIGA_AI_MAX_HISTORY:]
+    if action == "history":
+        return 200, {"history": [{"role": "assistant" if item["role"] == "model" else "user", "text": item["text"]} for item in history],
+                     "limit": daily_limit, "remaining": max(0, daily_limit - used), "limitReached": used >= daily_limit,
+                     "message": "Bugungi bepul limit tugadi. Ertaga yana suhbatlashamiz!" if used >= daily_limit else ""}
+    question = str(payload.get("text") or "").strip()
+    if not question:
+        return 400, {"message": "Savol matni bo‘sh."}
+    if len(question) > 1000:
+        return 400, {"message": "Savol 1000 belgidan oshmasin."}
+    if not GEMINI_API_KEY:
+        return 503, {"message": "Liga AI hali ulanmagan. Render’ga bepul Gemini API kalitini qo‘shish kerak."}
+    reserved, new_used = reserve_liga_ai_request(user_id, day_key, daily_limit)
+    if not reserved:
+        return 429, {"limitReached": True, "remaining": 0, "message": "Bugungi bepul limit tugadi. Ertaga yana suhbatlashamiz!"}
+    contents = [{"role": item["role"], "parts": [{"text": item["text"]}]} for item in history]
+    contents.append({"role": "user", "parts": [{"text": question}]})
+    try:
+        answer = call_gemini(contents, system_text)
+    except RuntimeError as exc:
+        release_liga_ai_request(user_id, day_key)
+        message = str(exc)
+        provider_limit = "bepul limiti tugadi" in message.lower() or "vaqtincha cheklangan" in message.lower()
+        return (429 if provider_limit else 503), {"providerLimit": provider_limit, "message": message}
+    history.extend([{"role": "user", "text": question}, {"role": "model", "text": answer}])
+    history = history[-LIGA_AI_MAX_HISTORY:]
+    chat_ref.set({"history": history, "updatedAt": firestore.SERVER_TIMESTAMP}, merge=True)
+    return 200, {"reply": answer, "history": [{"role": "assistant" if item["role"] == "model" else "user", "text": item["text"]} for item in history],
+                 "limit": daily_limit, "remaining": max(0, daily_limit - new_used)}
+
+
 class HealthCheckHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path.split("?", 1)[0] != "/health":
@@ -309,6 +480,41 @@ class HealthCheckHandler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(body)
+
+
+    def send_json(self, status, payload):
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Access-Control-Max-Age", "600")
+        self.end_headers()
+
+    def do_POST(self):
+        if self.path.split("?", 1)[0] != "/liga-ai":
+            self.send_json(404, {"message": "Not found"})
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if length <= 0 or length > 12000:
+                self.send_json(413, {"message": "So‘rov hajmi noto‘g‘ri."})
+                return
+            payload = json.loads(self.rfile.read(length).decode("utf-8"))
+            status, result = handle_liga_ai(payload if isinstance(payload, dict) else {})
+            self.send_json(status, result)
+        except Exception as exc:
+            print(f"Liga AI endpoint xatosi: {exc}")
+            self.send_json(500, {"message": "Liga AI serverida xatolik. Keyinroq urinib ko‘ring."})
 
     def log_message(self, format, *args):
         return
