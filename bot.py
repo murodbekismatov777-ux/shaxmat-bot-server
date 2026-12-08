@@ -292,9 +292,9 @@ def current_reminder_slot(now):
 
 
 
-# LIGA_AI_BACKEND_V1: free-tier Gemini proxy; never expose API key to Mini App.
-GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
-GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
+# LIGA_AI_BACKEND_V2: TryFlama OpenAI-compatible proxy; never expose API key to Mini App.
+TRYFLAMA_KEY = os.environ.get("TRYFLAMA_KEY", "").strip()
+TRYFLAMA_MODEL = os.environ.get("TRYFLAMA_MODEL", "deepseek-v4.1-flash-1017").strip()
 LIGA_AI_PLAYER_LIMIT = 10
 LIGA_AI_ADMIN_LIMIT = 30
 LIGA_AI_MAX_HISTORY = 16
@@ -376,33 +376,50 @@ def build_liga_ai_context(data, user_id, is_admin):
             f"Joriy hafta: {week.get('n', 'noma’lum')}.")
 
 
-def call_gemini(contents, system_text):
-    if not GEMINI_API_KEY:
-        raise RuntimeError("Liga AI hali ulanmagan. Admin Render sozlamalarida GEMINI_API_KEY kalitini qo‘shishi kerak.")
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
+def call_tryflama(contents, system_text):
+    if not TRYFLAMA_KEY:
+        raise RuntimeError("Liga AI hali ulanmagan. Render sozlamalariga TRYFLAMA_KEY kalitini qo‘shish kerak.")
+    messages = [{"role": "system", "content": system_text}]
+    for item in contents:
+        role = "assistant" if item.get("role") == "model" else item.get("role", "user")
+        text_value = "\n".join(part.get("text", "") for part in item.get("parts", []) if part.get("text"))
+        if text_value:
+            messages.append({"role": role, "content": text_value})
     payload = {
-        "systemInstruction": {"parts": [{"text": system_text}]},
-        "contents": contents,
-        "generationConfig": {"temperature": 0.55, "maxOutputTokens": 550},
+        "model": TRYFLAMA_MODEL,
+        "messages": messages,
+        "temperature": 0.55,
+        "max_tokens": 550,
+        "stream": False,
     }
-    request = Request(url, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-                      headers={"Content-Type": "application/json", "x-goog-api-key": GEMINI_API_KEY}, method="POST")
+    request = Request(
+        "https://ai.tryflama.com/v1/chat/completions",
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        headers={"Content-Type": "application/json", "Authorization": f"Bearer {TRYFLAMA_KEY}"},
+        method="POST",
+    )
     try:
         with urlopen(request, timeout=55) as response:
             result = json.loads(response.read().decode("utf-8"))
     except HTTPError as exc:
         detail = exc.read().decode("utf-8", "replace")[:1200]
         if exc.code == 429:
-            raise RuntimeError("Google AI’ning bepul limiti tugadi yoki so‘rovlar vaqtincha cheklangan. Limit yangilangach yana urinib ko‘ring.") from exc
+            raise RuntimeError("TryFlama bepul so‘rov limiti yoki tezlik cheklovi tugadi. Keyinroq yana urinib ko‘ring.") from exc
+        if exc.code in (401, 403):
+            print(f"TryFlama API autentifikatsiya xatosi {exc.code}: {detail}")
+            raise RuntimeError("TryFlama API kaliti noto‘g‘ri yoki ruxsati yo‘q. Render’dagi TRYFLAMA_KEY qiymatini tekshiring.") from exc
         if exc.code == 503:
-            raise RuntimeError("Bepul AI serveri hozir band. Birozdan keyin qayta urinib ko‘ring.") from exc
-        print(f"Gemini API xatosi {exc.code}: {detail}")
+            raise RuntimeError("AI serveri hozir band. Birozdan keyin qayta urinib ko‘ring.") from exc
+        print(f"TryFlama API xatosi {exc.code}: {detail}")
         raise RuntimeError("AI xizmatiga ulanishda xatolik yuz berdi. Keyinroq urinib ko‘ring.") from exc
     except (URLError, TimeoutError) as exc:
         raise RuntimeError("AI serveridan javob kelmadi. Birozdan keyin urinib ko‘ring.") from exc
-    parts = result.get("candidates", [{}])[0].get("content", {}).get("parts", [])
-    answer = "\n".join(part.get("text", "") for part in parts if part.get("text"))
-    if not answer.strip():
+    choices = result.get("choices") or []
+    message = choices[0].get("message", {}) if choices else {}
+    answer = message.get("content", "") if isinstance(message, dict) else ""
+    if isinstance(answer, list):
+        answer = "\n".join(part.get("text", "") for part in answer if isinstance(part, dict) and part.get("text"))
+    if not isinstance(answer, str) or not answer.strip():
         raise RuntimeError("AI hozircha javob qaytarmadi. Yana bir marta urinib ko‘ring.")
     return answer.strip()
 
@@ -436,19 +453,19 @@ def handle_liga_ai(payload):
         return 400, {"message": "Savol matni bo‘sh."}
     if len(question) > 1000:
         return 400, {"message": "Savol 1000 belgidan oshmasin."}
-    if not GEMINI_API_KEY:
-        return 503, {"message": "Liga AI hali ulanmagan. Render’ga bepul Gemini API kalitini qo‘shish kerak."}
+    if not TRYFLAMA_KEY:
+        return 503, {"message": "Liga AI hali ulanmagan. Render’ga TRYFLAMA_KEY kalitini qo‘shish kerak."}
     reserved, new_used = reserve_liga_ai_request(user_id, day_key, daily_limit)
     if not reserved:
         return 429, {"limitReached": True, "remaining": 0, "message": "Bugungi bepul limit tugadi. Ertaga yana suhbatlashamiz!"}
     contents = [{"role": item["role"], "parts": [{"text": item["text"]}]} for item in history]
     contents.append({"role": "user", "parts": [{"text": question}]})
     try:
-        answer = call_gemini(contents, system_text)
+        answer = call_tryflama(contents, system_text)
     except RuntimeError as exc:
         release_liga_ai_request(user_id, day_key)
         message = str(exc)
-        provider_limit = "bepul limiti tugadi" in message.lower() or "vaqtincha cheklangan" in message.lower()
+        provider_limit = "limiti" in message.lower() or "tezlik cheklovi" in message.lower()
         return (429 if provider_limit else 503), {"providerLimit": provider_limit, "message": message}
     history.extend([{"role": "user", "text": question}, {"role": "model", "text": answer}])
     history = history[-LIGA_AI_MAX_HISTORY:]
