@@ -33,7 +33,7 @@ except Exception as exc:
 
 bot = Bot(token=BOT_TOKEN)
 event_loop = None
-last_state = {"posts": set(), "matches_done": set(), "week_done": None, "final_done": set(), "inquiries": set(), "inquiries_pending": set(), "inquiry_replies": set(), "inquiry_replies_pending": set()}
+last_state = {"posts": set(), "matches_done": set(), "week_done": None, "final_done": set(), "inquiries": set(), "inquiries_pending": set(), "inquiry_replies": set(), "inquiry_replies_pending": set(), "week_n": None}
 snapshot_initialized = False
 health_state = {
     "telegram_polling": False,
@@ -149,6 +149,7 @@ def on_snapshot(doc_snapshot, changes, read_time):
                     reply_key = str(inquiry.get("id") or "") + ":" + str(inquiry.get("replyDate") or inquiry.get("reply"))
                     last_state["inquiry_replies"].add(reply_key)
             week = data.get("week") or {}
+            last_state["week_n"] = week.get("n")
             if week.get("done"):
                 last_state["week_done"] = week.get("n")
             for match in week.get("matches", []):
@@ -179,6 +180,12 @@ def on_snapshot(doc_snapshot, changes, read_time):
         if not week:
             continue
 
+        current_week_n = week.get("n")
+        previous_week_n = last_state.get("week_n")
+        if previous_week_n is not None and current_week_n is not None and str(current_week_n) != str(previous_week_n):
+            schedule_revenge_reminders(data, previous_week_n)
+        last_state["week_n"] = current_week_n
+
         if week.get("done") and last_state["week_done"] != week.get("n"):
             # Natija xabari Mini App bildirishnomasida ko‘rinadi; Telegram'ga yuborilmaydi.
             last_state["week_done"] = week.get("n")
@@ -207,6 +214,56 @@ def claim_reminder(key):
         return True
     except AlreadyExists:
         return False
+
+
+async def send_revenge_reminders(data, previous_week_n):
+    history = data.get("history", []) or []
+    previous = next((h for h in history if str(h.get("n")) == str(previous_week_n)), None)
+    current = data.get("week") or {}
+    if not previous or not current:
+        return
+    players = {str(p.get("id")): p for p in data.get("players", [])}
+    scheduled_pairs = {
+        frozenset((str(m.get("a")), str(m.get("b"))))
+        for m in current.get("matches", [])
+        if not m.get("f")
+    }
+    sent = 0
+    for old in previous.get("matches", []) or []:
+        if old.get("f") or old.get("r") not in ("a", "b"):
+            continue
+        winner_id = str(old.get("a") if old.get("r") == "a" else old.get("b"))
+        loser_id = str(old.get("b") if old.get("r") == "a" else old.get("a"))
+        if frozenset((winner_id, loser_id)) not in scheduled_pairs:
+            continue
+        player, opponent = players.get(loser_id), players.get(winner_id)
+        if not player or not opponent:
+            continue
+        tg_id = player.get("tg")
+        if not tg_id or str(tg_id).startswith("dev"):
+            continue
+        key = "revenge|{}|{}|{}".format(current.get("n"), loser_id, winner_id)
+        try:
+            if not claim_reminder(key):
+                continue
+            await bot.send_message(
+                chat_id=tg_id,
+                text=(
+                    "⚔️ QASOS VAQTI!\\n\\n"
+                    + "O‘tgan hafta {}ga yutqazgandingiz.\\n".format(opponent.get("name", "raqib"))
+                    + "Bu hafta yana shu raqib bilan liga uchrashuvingiz bor.\\n\\n"
+                    + "Javob qaytarish vaqti keldi! Uchrashuv Mini App’da «Qasos» belgisi bilan ko‘rsatiladi."
+                ),
+            )
+            sent += 1
+        except Exception as exc:
+            print("Qasos eslatmasi yuborilmadi ({}): {}".format(player.get("name"), exc))
+    print("Qasos eslatmalari: {} ta yuborildi.".format(sent))
+
+
+def schedule_revenge_reminders(data, previous_week_n):
+    if event_loop and not event_loop.is_closed():
+        asyncio.run_coroutine_threadsafe(send_revenge_reminders(data, previous_week_n), event_loop)
 
 
 async def send_daily_reminders(slot):
