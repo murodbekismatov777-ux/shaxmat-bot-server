@@ -59,6 +59,24 @@ def schedule_message(data, message):
     if event_loop and not event_loop.is_closed():
         asyncio.run_coroutine_threadsafe(send_to_all(data, message), event_loop)
 
+def avatar_display_name(avatar_id):
+    """Mini App'da tanlangan avatar ID'sini xabarda o'qiladigan nomga aylantiradi."""
+    names = {
+        "king": "Qirol", "queen": "Malika", "rook": "Rux",
+        "bishop": "Fil", "knight": "Ot", "pawn": "Piyoda",
+        "lion": "Sher", "wolf": "Bo'ri", "tiger": "Yo'lbars",
+        "fox": "Tulki", "bear": "Ayiq", "panther": "Qoplon",
+        "owl": "Boyo'g'li", "eagle": "Burgut", "bull": "Buqa",
+        "star": "Yulduz", "moon": "Oy", "sun": "Quyosh",
+        "gem": "Gavhar", "crown": "Toj", "sword": "Qilich",
+        "trophy": "Kubok", "bolt": "Chaqmoq", "flame": "Olov",
+        "falcon": "Burgut", "raven": "Burgut", "dragon": "Bo'ri",
+        "stag": "Buqa", "cobra": "Tulki", "dolphin": "Yulduz",
+        "phoenix": "Olov", "comet": "Chaqmoq", "leaf": "Oy",
+        "compass": "Quyosh", "shield": "Qilich",
+    }
+    return names.get(str(avatar_id or "").strip().lower(), "")
+
 
 async def send_inquiry_to_admin(inquiry):
     inquiry_id = str(inquiry.get("id") or "")
@@ -313,13 +331,13 @@ async def send_daily_reminders(slot):
             if slot == "morning":
                 message = (
                     f"♟️ Bugun Shaxmat Liga uchrashuvingiz bor!\n\n"
-                    f"Raqibingiz: {opponent.get('avatar', '')} {opponent.get('name', 'Raqib')}\n\n"
+                    f"Raqibingiz: {avatar_display_name(opponent.get('avatar')) + ' · ' if avatar_display_name(opponent.get('avatar')) else ''}{opponent.get('name', 'Raqib')}\n\n"
                     "Bugun o'yinni kelishib o'ynang. Tugagach, Mini App'da natijani kiriting."
                 )
             else:
                 message = (
                     f"⏰ Shaxmat Liga eslatmasi\n\n"
-                    f"Bugungi raqibingiz: {opponent.get('avatar', '')} {opponent.get('name', 'Raqib')}\n\n"
+                    f"Bugungi raqibingiz: {avatar_display_name(opponent.get('avatar')) + ' · ' if avatar_display_name(opponent.get('avatar')) else ''}{opponent.get('name', 'Raqib')}\n\n"
                     "Uchrashuv natijasi hali kiritilmagan. O'yinni yakunlab, natijani Mini App'da belgilang."
                 )
             try:
