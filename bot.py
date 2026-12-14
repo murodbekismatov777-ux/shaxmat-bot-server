@@ -331,13 +331,13 @@ async def send_daily_reminders(slot):
             if slot == "morning":
                 message = (
                     f"♟️ Bugun Shaxmat Liga uchrashuvingiz bor!\n\n"
-                    f"Raqibingiz: {avatar_display_name(opponent.get('avatar')) + ' · ' if avatar_display_name(opponent.get('avatar')) else ''}{opponent.get('name', 'Raqib')}\n\n"
+                    f"Raqibingiz: {opponent.get('name', 'Raqib')}\n\n"
                     "Bugun o'yinni kelishib o'ynang. Tugagach, Mini App'da natijani kiriting."
                 )
             else:
                 message = (
                     f"⏰ Shaxmat Liga eslatmasi\n\n"
-                    f"Bugungi raqibingiz: {avatar_display_name(opponent.get('avatar')) + ' · ' if avatar_display_name(opponent.get('avatar')) else ''}{opponent.get('name', 'Raqib')}\n\n"
+                    f"Bugungi raqibingiz: {opponent.get('name', 'Raqib')}\n\n"
                     "Uchrashuv natijasi hali kiritilmagan. O'yinni yakunlab, natijani Mini App'da belgilang."
                 )
             try:
